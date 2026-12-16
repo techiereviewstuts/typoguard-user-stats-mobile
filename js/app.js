@@ -182,7 +182,7 @@ function checkMilestones(state) {
 // and the script (running as that owner) only returns data if the posted
 // password matches APP_PASSWORD in its Script Properties — a value that lives
 // on Google's servers and is never written to this public repo.
-const APPS_SCRIPT_URL = '__APPS_SCRIPT_URL__';
+const APPS_SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbxHjjSJWedArM20ENd3eMGKXujUZ_gpFbIiNq1-5jBEG3cMrpiNOGU85enVjUr9X11fcQ/exec';
 const PASSWORD_KEY = 'tg_app_password_v1';
 
 let currentPassword = null;
