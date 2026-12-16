@@ -1,4 +1,4 @@
-const CACHE_NAME = 'tg-stats-v4';
+const CACHE_NAME = 'tg-stats-v5';
 const ASSETS = [
   './',
   './index.html',
@@ -44,10 +44,11 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   const url = event.request.url;
 
-  // Live sheet data, auth and Google's own scripts must always hit the network —
-  // never cache/serve these from here. (The app keeps its own localStorage cache
-  // of sheet data for offline viewing, after a successful authenticated fetch.)
-  if (url.includes('docs.google.com') || url.includes('googleapis.com') || url.includes('accounts.google.com')) return;
+  // Live sheet data (served via the password-gated Apps Script endpoint) must
+  // always hit the network — never cache/serve it from here. (The app keeps
+  // its own localStorage cache of sheet data for offline viewing, after a
+  // successful authenticated fetch.)
+  if (url.includes('script.google.com') || url.includes('script.googleusercontent.com')) return;
 
   if (event.request.method !== 'GET') return;
 

@@ -1,5 +1,5 @@
-/* TypoGuard Stats — reads a private Google Sheet via the authenticated Sheets API,
-   gated by Sign in with Google + an email allowlist. No backend/build step. */
+/* TypoGuard Stats — reads a private Google Sheet via a password-gated Google
+   Apps Script endpoint (no OAuth setup, no client-side secret). */
 
 const SHEET_ID = '1q8AfToELkBgfNvVmDJw8YqLS29CFNfLh_t-hR7VMqOE';
 const SHEET_URL = `https://docs.google.com/spreadsheets/d/${SHEET_ID}/edit?usp=sharing`;
@@ -36,8 +36,8 @@ const CHANGELOG = [
     version: '1.2.0',
     date: '2026-12-16',
     notes: [
-      'Νέο: η εφαρμογή απαιτεί πλέον Σύνδεση με Google από εγκεκριμένο λογαριασμό πριν δείξει οποιοδήποτε δεδομένο.',
-      'Τα δεδομένα διαβάζονται πλέον μέσω της επίσημης, αυθεντικοποιημένης Google Sheets API — όχι από δημόσιο endpoint.',
+      'Νέο: η εφαρμογή απαιτεί πλέον κωδικό πρόσβασης πριν δείξει οποιοδήποτε δεδομένο.',
+      'Τα δεδομένα διαβάζονται πλέον μέσω ενός ιδιωτικού, password-protected endpoint (Google Apps Script) — όχι από δημόσιο σύνδεσμο.',
     ],
   },
 ];
@@ -175,35 +175,38 @@ function checkMilestones(state) {
   return achievements;
 }
 
-// ---------- auth (Sign in with Google) ----------
+// ---------- auth (password, verified server-side by Apps Script) ----------
 
-// Not secret: OAuth client IDs are meant to be public in client-side apps.
-// What actually protects the data is (a) the Sheet being shared only with
-// specific Google accounts, and (b) this allowlist as a second check.
-const GOOGLE_CLIENT_ID = '__GOOGLE_CLIENT_ID__';
-const ALLOWED_EMAILS = ['__ALLOWED_EMAIL__'];
-const SHEETS_SCOPE = 'https://www.googleapis.com/auth/spreadsheets.readonly https://www.googleapis.com/auth/userinfo.email';
-const AUTH_TOKEN_KEY = 'tg_auth_token_v1';
+// The Apps Script URL itself is not secret (it's public, like any API endpoint).
+// What protects the data: the Sheet is restricted to the owner's account only,
+// and the script (running as that owner) only returns data if the posted
+// password matches APP_PASSWORD in its Script Properties — a value that lives
+// on Google's servers and is never written to this public repo.
+const APPS_SCRIPT_URL = '__APPS_SCRIPT_URL__';
+const PASSWORD_KEY = 'tg_app_password_v1';
 
-let tokenClient = null;
-let currentAccessToken = null;
+let currentPassword = null;
 
-function getStoredToken() {
+function getStoredPassword() {
   try {
-    const raw = localStorage.getItem(AUTH_TOKEN_KEY);
-    if (!raw) return null;
-    const obj = JSON.parse(raw);
-    if (!obj.token || !obj.expiresAt || Date.now() > obj.expiresAt - 60000) return null;
-    return obj;
+    return localStorage.getItem(PASSWORD_KEY);
   } catch (e) {
     return null;
   }
 }
-function storeToken(token, expiresInSec, email) {
-  localStorage.setItem(AUTH_TOKEN_KEY, JSON.stringify({ token, expiresAt: Date.now() + expiresInSec * 1000, email }));
+function storePassword(pw) {
+  try {
+    localStorage.setItem(PASSWORD_KEY, pw);
+  } catch (e) {
+    /* ignore */
+  }
 }
-function clearStoredToken() {
-  localStorage.removeItem(AUTH_TOKEN_KEY);
+function clearStoredPassword() {
+  try {
+    localStorage.removeItem(PASSWORD_KEY);
+  } catch (e) {
+    /* ignore */
+  }
 }
 
 function showAuthGate(message) {
@@ -214,63 +217,39 @@ function hideAuthGate() {
   document.getElementById('auth-gate').classList.add('hidden');
 }
 
-async function fetchGoogleEmail(token) {
-  const res = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', { headers: { Authorization: `Bearer ${token}` } });
-  if (!res.ok) throw new Error('userinfo failed');
-  const info = await res.json();
-  return info.email;
+async function callAppsScript(password) {
+  const res = await fetch(APPS_SCRIPT_URL, { method: 'POST', body: new URLSearchParams({ password }) });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const json = await res.json();
+  if (!json.ok) throw new Error(json.error === 'unauthorized' ? 'UNAUTHORIZED' : json.error || 'ERROR');
+  return json.data;
 }
 
-async function handleAuthCallback(resp) {
-  if (resp.error) {
-    showAuthGate('Η σύνδεση απέτυχε ή ακυρώθηκε. Δοκιμάστε ξανά.');
-    return;
-  }
+async function handlePasswordSubmit(e) {
+  e.preventDefault();
+  const input = document.getElementById('password-input');
+  const pw = input.value.trim();
+  if (!pw) return;
+  const btn = document.getElementById('password-submit-btn');
+  btn.disabled = true;
+  showAuthGate('Έλεγχος…');
   try {
-    const email = await fetchGoogleEmail(resp.access_token);
-    if (!ALLOWED_EMAILS.includes(email)) {
-      showAuthGate(`Ο λογαριασμός ${email} δεν έχει πρόσβαση σε αυτή την εφαρμογή.`);
-      return;
-    }
-    storeToken(resp.access_token, resp.expires_in, email);
-    currentAccessToken = resp.access_token;
+    await callAppsScript(pw);
+    currentPassword = pw;
+    storePassword(pw);
     hideAuthGate();
     startApp();
-  } catch (e) {
-    showAuthGate('Σφάλμα επαλήθευσης λογαριασμού. Δοκιμάστε ξανά.');
+  } catch (err) {
+    showAuthGate(err.message === 'UNAUTHORIZED' ? 'Λάθος κωδικός.' : 'Σφάλμα σύνδεσης. Δοκιμάστε ξανά.');
+  } finally {
+    btn.disabled = false;
   }
-}
-
-function ensureTokenClient() {
-  if (tokenClient || !window.google || !google.accounts) return tokenClient;
-  tokenClient = google.accounts.oauth2.initTokenClient({
-    client_id: GOOGLE_CLIENT_ID,
-    scope: SHEETS_SCOPE,
-    callback: handleAuthCallback,
-  });
-  return tokenClient;
-}
-
-function handleSignInClick() {
-  const client = ensureTokenClient();
-  if (!client) {
-    showAuthGate('Φόρτωση Google…');
-    setTimeout(handleSignInClick, 400);
-    return;
-  }
-  client.requestAccessToken({ prompt: '' });
-}
-
-function handleSwitchAccountClick() {
-  const client = ensureTokenClient();
-  if (!client) return;
-  client.requestAccessToken({ prompt: 'select_account' });
 }
 
 function tryAutoSignIn() {
-  const stored = getStoredToken();
+  const stored = getStoredPassword();
   if (stored) {
-    currentAccessToken = stored.token;
+    currentPassword = stored;
     hideAuthGate();
     startApp();
     return;
@@ -278,7 +257,7 @@ function tryAutoSignIn() {
   showAuthGate();
 }
 
-// ---------- fetch & parse (Google Sheets API v4, authenticated) ----------
+// ---------- fetch & parse (via the password-gated Apps Script endpoint) ----------
 
 function num(x) {
   if (x === null || x === undefined || x === '') return 0;
@@ -418,27 +397,11 @@ function buildState(raw) {
 }
 
 async function loadAll() {
-  if (!currentAccessToken) throw new Error('NOT_AUTHENTICATED');
-  const ranges = SHEETS.map((s) => `ranges=${encodeURIComponent(s)}`).join('&');
-  const url = `https://sheets.googleapis.com/v4/spreadsheets/${SHEET_ID}/values:batchGet?${ranges}&valueRenderOption=FORMATTED_VALUE`;
-  const res = await fetch(url, { headers: { Authorization: `Bearer ${currentAccessToken}` }, cache: 'no-store' });
-  if (res.status === 401) {
-    clearStoredToken();
-    currentAccessToken = null;
-    throw new Error('AUTH_EXPIRED');
-  }
-  if (res.status === 403) throw new Error('AUTH_FORBIDDEN');
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  const json = await res.json();
-  const raw = {};
+  if (!currentPassword) throw new Error('NOT_AUTHENTICATED');
+  const raw = await callAppsScript(currentPassword);
   const errors = [];
-  SHEETS.forEach((name, i) => {
-    const vr = json.valueRanges && json.valueRanges[i];
-    if (vr && vr.values) raw[name] = vr.values;
-    else {
-      raw[name] = [];
-      errors.push(`${name}: άδειο αποτέλεσμα`);
-    }
+  SHEETS.forEach((name) => {
+    if (!raw[name] || !raw[name].length) errors.push(`${name}: άδειο αποτέλεσμα`);
   });
   return { state: buildState(raw), errors };
 }
@@ -1051,10 +1014,10 @@ async function refreshData(manual) {
     }
   } catch (e) {
     console.error(e);
-    if (e.message === 'AUTH_EXPIRED' || e.message === 'NOT_AUTHENTICATED') {
-      showAuthGate('Η σύνδεση έληξε — συνδεθείτε ξανά.');
-    } else if (e.message === 'AUTH_FORBIDDEN') {
-      showAuthGate('Αυτός ο λογαριασμός δεν έχει πρόσβαση στο Google Sheet.');
+    if (e.message === 'UNAUTHORIZED' || e.message === 'NOT_AUTHENTICATED') {
+      clearStoredPassword();
+      currentPassword = null;
+      showAuthGate('Λάθος ή ληγμένος κωδικός — συνδεθείτε ξανά.');
     } else if (manual) {
       toast('Αποτυχία ανανέωσης — ελέγξτε τη σύνδεση');
     }
@@ -1082,8 +1045,7 @@ function init() {
   document.getElementById('sheet-close').addEventListener('click', closeSheet);
   document.getElementById('sheet-backdrop').addEventListener('click', closeSheet);
   document.getElementById('notif-btn').addEventListener('click', handleNotifClick);
-  document.getElementById('google-signin-btn').addEventListener('click', handleSignInClick);
-  document.getElementById('google-switch-btn').addEventListener('click', handleSwitchAccountClick);
+  document.getElementById('password-form').addEventListener('submit', handlePasswordSubmit);
   updateNotifIcon();
   setupNav();
   setupUsersControls();
