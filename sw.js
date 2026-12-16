@@ -1,4 +1,4 @@
-const CACHE_NAME = 'tg-stats-v2';
+const CACHE_NAME = 'tg-stats-v3';
 const ASSETS = [
   './',
   './index.html',
@@ -14,10 +14,20 @@ const ASSETS = [
 ];
 
 self.addEventListener('install', (event) => {
+  // Fetch with {cache: 'reload'} so the browser's own HTTP cache can't hand back
+  // a stale asset during precache — every install must pull fresh bytes.
   event.waitUntil(
     caches
       .open(CACHE_NAME)
-      .then((cache) => cache.addAll(ASSETS))
+      .then((cache) =>
+        Promise.all(
+          ASSETS.map((url) =>
+            fetch(url, { cache: 'reload' }).then((res) => {
+              if (res.ok) return cache.put(url, res);
+            })
+          )
+        )
+      )
       .then(() => self.skipWaiting())
   );
 });
@@ -42,7 +52,7 @@ self.addEventListener('fetch', (event) => {
 
   event.respondWith(
     caches.match(event.request).then((cached) => {
-      const network = fetch(event.request)
+      const network = fetch(event.request, { cache: 'no-cache' })
         .then((res) => {
           if (res && res.ok) {
             const clone = res.clone();
