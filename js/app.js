@@ -1,10 +1,8 @@
-/* TypoGuard Stats — fetches live data from a public Google Sheet via the gviz endpoint
-   and renders a mobile dashboard. No build step, no API key needed (sheet is public). */
+/* TypoGuard Stats — reads a private Google Sheet via the authenticated Sheets API,
+   gated by Sign in with Google + an email allowlist. No backend/build step. */
 
 const SHEET_ID = '1q8AfToELkBgfNvVmDJw8YqLS29CFNfLh_t-hR7VMqOE';
 const SHEET_URL = `https://docs.google.com/spreadsheets/d/${SHEET_ID}/edit?usp=sharing`;
-const GVIZ_URL = (sheet) =>
-  `https://docs.google.com/spreadsheets/d/${SHEET_ID}/gviz/tq?tqx=out:json&sheet=${encodeURIComponent(sheet)}`;
 
 const SHEETS = ['Overview', 'Daily', 'Funnel', 'Monthly by User', 'Yearly by User', 'By Country', 'By Language'];
 const CACHE_KEY = 'tg_stats_cache_v1';
@@ -32,6 +30,14 @@ const CHANGELOG = [
       'Νέο: αριθμός έκδοσης και πλήρες ιστορικό αλλαγών (changelog) μέσα στην εφαρμογή — πατήστε το badge δίπλα στον τίτλο.',
       'Νέο: αυτόματα milestones σε διορθώσεις, κόστος, ενεργούς χρήστες, αγορές, χώρες και ρεκόρ ημέρας.',
       'Νέο: ειδοποίηση συσκευής (εμφανίζεται και στην οθόνη κλειδώματος) όταν ανοίγετε την εφαρμογή, αν έχετε δώσει άδεια από το καμπανάκι.',
+    ],
+  },
+  {
+    version: '1.2.0',
+    date: '2026-12-16',
+    notes: [
+      'Νέο: η εφαρμογή απαιτεί πλέον Σύνδεση με Google από εγκεκριμένο λογαριασμό πριν δείξει οποιοδήποτε δεδομένο.',
+      'Τα δεδομένα διαβάζονται πλέον μέσω της επίσημης, αυθεντικοποιημένης Google Sheets API — όχι από δημόσιο endpoint.',
     ],
   },
 ];
@@ -169,147 +175,232 @@ function checkMilestones(state) {
   return achievements;
 }
 
-// ---------- fetch & parse ----------
+// ---------- auth (Sign in with Google) ----------
+
+// Not secret: OAuth client IDs are meant to be public in client-side apps.
+// What actually protects the data is (a) the Sheet being shared only with
+// specific Google accounts, and (b) this allowlist as a second check.
+const GOOGLE_CLIENT_ID = '__GOOGLE_CLIENT_ID__';
+const ALLOWED_EMAILS = ['__ALLOWED_EMAIL__'];
+const SHEETS_SCOPE = 'https://www.googleapis.com/auth/spreadsheets.readonly https://www.googleapis.com/auth/userinfo.email';
+const AUTH_TOKEN_KEY = 'tg_auth_token_v1';
+
+let tokenClient = null;
+let currentAccessToken = null;
+
+function getStoredToken() {
+  try {
+    const raw = localStorage.getItem(AUTH_TOKEN_KEY);
+    if (!raw) return null;
+    const obj = JSON.parse(raw);
+    if (!obj.token || !obj.expiresAt || Date.now() > obj.expiresAt - 60000) return null;
+    return obj;
+  } catch (e) {
+    return null;
+  }
+}
+function storeToken(token, expiresInSec, email) {
+  localStorage.setItem(AUTH_TOKEN_KEY, JSON.stringify({ token, expiresAt: Date.now() + expiresInSec * 1000, email }));
+}
+function clearStoredToken() {
+  localStorage.removeItem(AUTH_TOKEN_KEY);
+}
+
+function showAuthGate(message) {
+  document.getElementById('auth-gate').classList.remove('hidden');
+  document.getElementById('auth-status').textContent = message || '';
+}
+function hideAuthGate() {
+  document.getElementById('auth-gate').classList.add('hidden');
+}
+
+async function fetchGoogleEmail(token) {
+  const res = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', { headers: { Authorization: `Bearer ${token}` } });
+  if (!res.ok) throw new Error('userinfo failed');
+  const info = await res.json();
+  return info.email;
+}
+
+async function handleAuthCallback(resp) {
+  if (resp.error) {
+    showAuthGate('Η σύνδεση απέτυχε ή ακυρώθηκε. Δοκιμάστε ξανά.');
+    return;
+  }
+  try {
+    const email = await fetchGoogleEmail(resp.access_token);
+    if (!ALLOWED_EMAILS.includes(email)) {
+      showAuthGate(`Ο λογαριασμός ${email} δεν έχει πρόσβαση σε αυτή την εφαρμογή.`);
+      return;
+    }
+    storeToken(resp.access_token, resp.expires_in, email);
+    currentAccessToken = resp.access_token;
+    hideAuthGate();
+    startApp();
+  } catch (e) {
+    showAuthGate('Σφάλμα επαλήθευσης λογαριασμού. Δοκιμάστε ξανά.');
+  }
+}
+
+function ensureTokenClient() {
+  if (tokenClient || !window.google || !google.accounts) return tokenClient;
+  tokenClient = google.accounts.oauth2.initTokenClient({
+    client_id: GOOGLE_CLIENT_ID,
+    scope: SHEETS_SCOPE,
+    callback: handleAuthCallback,
+  });
+  return tokenClient;
+}
+
+function handleSignInClick() {
+  const client = ensureTokenClient();
+  if (!client) {
+    showAuthGate('Φόρτωση Google…');
+    setTimeout(handleSignInClick, 400);
+    return;
+  }
+  client.requestAccessToken({ prompt: '' });
+}
+
+function handleSwitchAccountClick() {
+  const client = ensureTokenClient();
+  if (!client) return;
+  client.requestAccessToken({ prompt: 'select_account' });
+}
+
+function tryAutoSignIn() {
+  const stored = getStoredToken();
+  if (stored) {
+    currentAccessToken = stored.token;
+    hideAuthGate();
+    startApp();
+    return;
+  }
+  showAuthGate();
+}
+
+// ---------- fetch & parse (Google Sheets API v4, authenticated) ----------
 
 function num(x) {
-  const n = Number(x);
-  return Number.isFinite(n) ? n : 0;
+  if (x === null || x === undefined || x === '') return 0;
+  let s = String(x).trim();
+  const isPct = s.endsWith('%');
+  if (isPct) s = s.slice(0, -1);
+  s = s.replace(/[,$\s]/g, '');
+  const n = Number(s);
+  if (!Number.isFinite(n)) return 0;
+  return isPct ? n / 100 : n;
 }
 
-async function fetchSheet(name) {
-  const res = await fetch(GVIZ_URL(name), { cache: 'no-store' });
-  if (!res.ok) throw new Error(`HTTP ${res.status} (${name})`);
-  const text = await res.text();
-  const start = text.indexOf('{');
-  const end = text.lastIndexOf('}');
-  if (start === -1 || end === -1) throw new Error(`Μη αναγνωρίσιμη απάντηση για "${name}"`);
-  const json = JSON.parse(text.slice(start, end + 1));
-  if (json.status === 'error') {
-    const msg = (json.errors && json.errors[0] && json.errors[0].detailed_message) || 'σφάλμα';
-    throw new Error(`${name}: ${msg}`);
-  }
-  return json.table;
+function cellAt(row, i) {
+  const v = row[i];
+  return v !== undefined && v !== '' ? v : null;
 }
 
-// gviz serializes dates as the JSON string "Date(y,m,d[,...])" (m is 0-indexed, JS-style).
-// Convert those to a plain sortable ISO string; pass everything else through untouched.
-function gvizValue(v) {
-  if (typeof v === 'string') {
-    const m = v.match(/^Date\((\d+),(\d+),(\d+)/);
-    if (m) {
-      const y = +m[1];
-      const mo = +m[2] + 1;
-      const d = +m[3];
-      return `${y}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
-    }
-  }
-  return v;
+// Sheet date columns display like "2026-12" or "2026-8" (no leading zero) or
+// "2026-12-16" — normalize to a zero-padded, lexically sortable key.
+function dateSortKey(label) {
+  return String(label)
+    .split('-')
+    .map((p) => p.padStart(2, '0'))
+    .join('-');
 }
 
-function rowCell(row, i) {
-  const c = row.c && row.c[i];
-  return c ? gvizValue(c.v) : null;
-}
-function rowCellF(row, i) {
-  const c = row.c && row.c[i];
-  if (!c) return null;
-  return c.f != null ? c.f : c.v;
-}
-
-function parseOverview(table) {
-  return table.rows
-    .map((row) => ({
-      monthKey: rowCell(row, 0),
-      monthLabel: rowCellF(row, 0),
-      totalCorrections: num(rowCell(row, 1)),
-      free: num(rowCell(row, 2)),
-      premium: num(rowCell(row, 3)),
-      activeUsers: num(rowCell(row, 4)),
-      activeDays: num(rowCell(row, 5)),
-      avgPerUser: num(rowCell(row, 6)),
-      inputTokens: num(rowCell(row, 7)),
-      outputTokens: num(rowCell(row, 8)),
-      cost: num(rowCell(row, 9)),
+function parseOverview(values) {
+  return values
+    .slice(1)
+    .filter((r) => cellAt(r, 0))
+    .map((r) => ({
+      monthKey: dateSortKey(cellAt(r, 0)),
+      monthLabel: cellAt(r, 0),
+      totalCorrections: num(cellAt(r, 1)),
+      free: num(cellAt(r, 2)),
+      premium: num(cellAt(r, 3)),
+      activeUsers: num(cellAt(r, 4)),
+      activeDays: num(cellAt(r, 5)),
+      avgPerUser: num(cellAt(r, 6)),
+      inputTokens: num(cellAt(r, 7)),
+      outputTokens: num(cellAt(r, 8)),
+      cost: num(cellAt(r, 9)),
     }))
-    .filter((r) => r.monthKey)
     .sort((a, b) => (a.monthKey < b.monthKey ? -1 : 1));
 }
 
-function parseFunnel(table) {
-  return table.rows
-    .map((row) => ({
-      monthKey: rowCell(row, 0),
-      monthLabel: rowCellF(row, 0),
-      paywallShown: num(rowCell(row, 1)),
-      upgradeClicked: num(rowCell(row, 2)),
-      checkoutReached: num(rowCell(row, 3)),
-      purchased: num(rowCell(row, 4)),
-      pctClicked: num(rowCell(row, 5)),
-      pctReached: num(rowCell(row, 6)),
-      pctPurchased: num(rowCell(row, 7)),
+function parseFunnel(values) {
+  return values
+    .slice(1)
+    .filter((r) => cellAt(r, 0))
+    .map((r) => ({
+      monthKey: dateSortKey(cellAt(r, 0)),
+      monthLabel: cellAt(r, 0),
+      paywallShown: num(cellAt(r, 1)),
+      upgradeClicked: num(cellAt(r, 2)),
+      checkoutReached: num(cellAt(r, 3)),
+      purchased: num(cellAt(r, 4)),
+      pctClicked: num(cellAt(r, 5)),
+      pctReached: num(cellAt(r, 6)),
+      pctPurchased: num(cellAt(r, 7)),
     }))
-    .filter((r) => r.monthKey)
     .sort((a, b) => (a.monthKey < b.monthKey ? -1 : 1));
 }
 
-function parseDaily(table) {
-  return table.rows
-    .map((row) => ({
-      dateKey: rowCell(row, 0),
-      dateLabel: rowCellF(row, 0),
-      corrections: num(rowCell(row, 1)),
+function parseDaily(values) {
+  return values
+    .slice(1)
+    .filter((r) => cellAt(r, 0))
+    .map((r) => ({
+      dateKey: dateSortKey(cellAt(r, 0)),
+      dateLabel: cellAt(r, 0),
+      corrections: num(cellAt(r, 1)),
     }))
-    .filter((r) => r.dateKey)
     .sort((a, b) => (a.dateKey < b.dateKey ? -1 : 1));
 }
 
-function parseMonthlyByUser(table) {
-  return table.rows
-    .map((row) => ({
-      monthKey: rowCell(row, 0),
-      monthLabel: rowCellF(row, 0),
-      userId: rowCell(row, 1),
-      plan: rowCell(row, 2),
-      detections: num(rowCell(row, 3)),
-      corrections: num(rowCell(row, 4)),
-      inputTokens: num(rowCell(row, 5)),
-      outputTokens: num(rowCell(row, 6)),
-      cost: num(rowCell(row, 7)),
-    }))
-    .filter((r) => r.userId);
+function parseMonthlyByUser(values) {
+  return values
+    .slice(1)
+    .filter((r) => cellAt(r, 1))
+    .map((r) => ({
+      monthKey: dateSortKey(cellAt(r, 0)),
+      monthLabel: cellAt(r, 0),
+      userId: cellAt(r, 1),
+      plan: cellAt(r, 2),
+      detections: num(cellAt(r, 3)),
+      corrections: num(cellAt(r, 4)),
+      inputTokens: num(cellAt(r, 5)),
+      outputTokens: num(cellAt(r, 6)),
+      cost: num(cellAt(r, 7)),
+    }));
 }
 
-function parseYearlyByUser(table) {
-  return table.rows
-    .map((row) => ({
-      year: rowCell(row, 0),
-      userId: rowCell(row, 1),
-      plan: rowCell(row, 2),
-      freeDetections: num(rowCell(row, 3)),
-      premiumDetections: num(rowCell(row, 4)),
-      totalDetections: num(rowCell(row, 5)),
-      corrections: num(rowCell(row, 6)),
-      inputTokens: num(rowCell(row, 7)),
-      outputTokens: num(rowCell(row, 8)),
-      cost: num(rowCell(row, 9)),
-    }))
-    .filter((r) => r.userId);
+function parseYearlyByUser(values) {
+  return values
+    .slice(1)
+    .filter((r) => cellAt(r, 1))
+    .map((r) => ({
+      year: cellAt(r, 0),
+      userId: cellAt(r, 1),
+      plan: cellAt(r, 2),
+      freeDetections: num(cellAt(r, 3)),
+      premiumDetections: num(cellAt(r, 4)),
+      totalDetections: num(cellAt(r, 5)),
+      corrections: num(cellAt(r, 6)),
+      inputTokens: num(cellAt(r, 7)),
+      outputTokens: num(cellAt(r, 8)),
+      cost: num(cellAt(r, 9)),
+    }));
 }
 
-function parseGeoSheet(table) {
-  if (!table.rows.length) return { months: [], data: [] };
-  const headerRow = table.rows[0];
-  const months = [];
-  for (let i = 1; i < table.cols.length; i++) {
-    months.push(rowCellF(headerRow, i));
-  }
+function parseGeoSheet(values) {
+  if (!values.length) return { months: [], data: [] };
+  const header = values[0];
+  const months = header.slice(1);
   const data = [];
-  for (let r = 1; r < table.rows.length; r++) {
-    const row = table.rows[r];
-    const name = rowCell(row, 0);
+  for (let r = 1; r < values.length; r++) {
+    const row = values[r];
+    const name = cellAt(row, 0);
     if (!name) continue;
-    const values = months.map((_, i) => num(rowCell(row, i + 1)));
-    data.push({ name, values });
+    const vals = months.map((_, i) => num(cellAt(row, i + 1)));
+    data.push({ name, values: vals });
   }
   return { months, data };
 }
@@ -327,13 +418,27 @@ function buildState(raw) {
 }
 
 async function loadAll() {
-  const results = await Promise.allSettled(SHEETS.map(fetchSheet));
+  if (!currentAccessToken) throw new Error('NOT_AUTHENTICATED');
+  const ranges = SHEETS.map((s) => `ranges=${encodeURIComponent(s)}`).join('&');
+  const url = `https://sheets.googleapis.com/v4/spreadsheets/${SHEET_ID}/values:batchGet?${ranges}&valueRenderOption=FORMATTED_VALUE`;
+  const res = await fetch(url, { headers: { Authorization: `Bearer ${currentAccessToken}` }, cache: 'no-store' });
+  if (res.status === 401) {
+    clearStoredToken();
+    currentAccessToken = null;
+    throw new Error('AUTH_EXPIRED');
+  }
+  if (res.status === 403) throw new Error('AUTH_FORBIDDEN');
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const json = await res.json();
   const raw = {};
   const errors = [];
   SHEETS.forEach((name, i) => {
-    const r = results[i];
-    if (r.status === 'fulfilled') raw[name] = r.value;
-    else errors.push(`${name}: ${r.reason}`);
+    const vr = json.valueRanges && json.valueRanges[i];
+    if (vr && vr.values) raw[name] = vr.values;
+    else {
+      raw[name] = [];
+      errors.push(`${name}: άδειο αποτέλεσμα`);
+    }
   });
   return { state: buildState(raw), errors };
 }
@@ -946,13 +1051,29 @@ async function refreshData(manual) {
     }
   } catch (e) {
     console.error(e);
-    if (manual) toast('Αποτυχία ανανέωσης — ελέγξτε τη σύνδεση');
+    if (e.message === 'AUTH_EXPIRED' || e.message === 'NOT_AUTHENTICATED') {
+      showAuthGate('Η σύνδεση έληξε — συνδεθείτε ξανά.');
+    } else if (e.message === 'AUTH_FORBIDDEN') {
+      showAuthGate('Αυτός ο λογαριασμός δεν έχει πρόσβαση στο Google Sheet.');
+    } else if (manual) {
+      toast('Αποτυχία ανανέωσης — ελέγξτε τη σύνδεση');
+    }
   } finally {
     btn.classList.remove('spinning');
   }
 }
 
 // ---------- init ----------
+
+function startApp() {
+  const cached = loadCacheEntry();
+  if (cached && cached.state) {
+    STATE = cached.state;
+    renderAll();
+    setUpdatedLabel(cached.ts, true);
+  }
+  refreshData(false);
+}
 
 function init() {
   document.getElementById('source-link').href = SHEET_URL;
@@ -961,6 +1082,8 @@ function init() {
   document.getElementById('sheet-close').addEventListener('click', closeSheet);
   document.getElementById('sheet-backdrop').addEventListener('click', closeSheet);
   document.getElementById('notif-btn').addEventListener('click', handleNotifClick);
+  document.getElementById('google-signin-btn').addEventListener('click', handleSignInClick);
+  document.getElementById('google-switch-btn').addEventListener('click', handleSwitchAccountClick);
   updateNotifIcon();
   setupNav();
   setupUsersControls();
@@ -971,19 +1094,13 @@ function init() {
   window.addEventListener('offline', updateOfflineBanner);
   document.getElementById('refresh-btn').addEventListener('click', () => refreshData(true));
 
-  const cached = loadCacheEntry();
-  if (cached && cached.state) {
-    STATE = cached.state;
-    renderAll();
-    setUpdatedLabel(cached.ts, true);
-  }
-  refreshData(false);
-
   if ('serviceWorker' in navigator) {
     window.addEventListener('load', () => {
       navigator.serviceWorker.register('sw.js').catch(() => {});
     });
   }
+
+  tryAutoSignIn();
 }
 
 document.addEventListener('DOMContentLoaded', init);
