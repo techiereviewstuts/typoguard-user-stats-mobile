@@ -1,16 +1,22 @@
 /**
  * TypoGuard Stats — password-gated read API for the stats Google Sheet.
  *
+ * This is an ADDITIONAL file in the same Apps Script project as the existing
+ * importStats script — it does not touch or replace it.
+ *
  * Setup:
  *  1. Open the sheet → Extensions → Apps Script.
- *  2. Replace any starter code with this file's contents.
+ *  2. File → New → Script file → name it "ReadApi" → paste this file's
+ *     contents. Your existing Code.gs (importStats, triggers, etc.) stays
+ *     exactly as it is.
  *  3. Project Settings (gear icon) → Script Properties → add a property
  *     named APP_PASSWORD with the password you want to require. This value
  *     stays on Google's servers — it is never written to the public repo.
  *  4. Deploy → New deployment → type "Web app".
  *       Execute as: Me
  *       Who has access: Anyone
- *  5. Copy the resulting /exec URL into js/app.js (APPS_SCRIPT_URL).
+ *  5. Copy the resulting /exec URL back to me — it's not secret, just a
+ *     public endpoint address (the password is what actually protects it).
  *
  * The script runs as the sheet's owner, so it can read the sheet even after
  * the sheet itself is restricted to that owner's account only. The only way
