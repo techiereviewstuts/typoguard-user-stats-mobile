@@ -14,6 +14,161 @@ const PREMIUM_COLOR = '#fbbf24';
 const ACCENT = '#2dd4bf';
 const BLUE = '#3b82f6';
 
+// ---------- version & changelog ----------
+
+const CHANGELOG = [
+  {
+    version: '1.0.0',
+    date: '2026-12-16',
+    notes: [
+      'Πρώτη έκδοση: Αρχική, Ημέρες, Χρήστες, Geo και Funnel tabs με ζωντανά δεδομένα από το Google Sheet.',
+      'Εγκατάσταση ως εφαρμογή (PWA) με offline προβολή των τελευταίων δεδομένων.',
+    ],
+  },
+  {
+    version: '1.1.0',
+    date: '2026-12-16',
+    notes: [
+      'Νέο: αριθμός έκδοσης και πλήρες ιστορικό αλλαγών (changelog) μέσα στην εφαρμογή — πατήστε το badge δίπλα στον τίτλο.',
+      'Νέο: αυτόματα milestones σε διορθώσεις, κόστος, ενεργούς χρήστες, αγορές, χώρες και ρεκόρ ημέρας.',
+      'Νέο: ειδοποίηση συσκευής (εμφανίζεται και στην οθόνη κλειδώματος) όταν ανοίγετε την εφαρμογή, αν έχετε δώσει άδεια από το καμπανάκι.',
+    ],
+  },
+];
+const CURRENT_VERSION = CHANGELOG[CHANGELOG.length - 1].version;
+const VERSION_SEEN_KEY = 'tg_last_seen_version';
+const MILESTONE_KEY = 'tg_milestone_state_v1';
+
+function compareVersions(a, b) {
+  const pa = a.split('.').map(Number);
+  const pb = b.split('.').map(Number);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const d = (pa[i] || 0) - (pb[i] || 0);
+    if (d) return d;
+  }
+  return 0;
+}
+
+function changelogHtml() {
+  return CHANGELOG.slice()
+    .reverse()
+    .map(
+      (c) =>
+        `<div class="changelog-entry"><div class="changelog-ver">v${c.version}<span class="changelog-date">${c.date}</span></div><ul>${c.notes
+          .map((n) => `<li>${n}</li>`)
+          .join('')}</ul></div>`
+    )
+    .join('');
+}
+
+function checkVersionUpdate() {
+  const last = localStorage.getItem(VERSION_SEEN_KEY);
+  localStorage.setItem(VERSION_SEEN_KEY, CURRENT_VERSION);
+  if (last === null || last === CURRENT_VERSION) return [];
+  return CHANGELOG.filter((c) => compareVersions(c.version, last) > 0).map((c) => ({
+    icon: '🆕',
+    text: `Νέα έκδοση v${c.version}: ${c.notes[0]}`,
+  }));
+}
+
+// ---------- milestones ----------
+
+const MILESTONE_TRACKERS = [
+  {
+    id: 'lifetime_corrections',
+    label: 'Διορθώσεις (συνολικά)',
+    icon: '✍️',
+    thresholds: [1000, 5000, 10000, 25000, 50000, 100000, 250000, 500000, 1000000],
+    compute: (s) => s.overview.reduce((sum, r) => sum + r.totalCorrections, 0),
+    format: fmtInt,
+  },
+  {
+    id: 'lifetime_free_corrections',
+    label: 'Διορθώσεις Free (συνολικά)',
+    icon: '🆓',
+    thresholds: [1000, 5000, 10000, 25000, 50000, 100000, 250000, 500000],
+    compute: (s) => s.overview.reduce((sum, r) => sum + r.free, 0),
+    format: fmtInt,
+  },
+  {
+    id: 'lifetime_premium_corrections',
+    label: 'Διορθώσεις Premium (συνολικά)',
+    icon: '⭐',
+    thresholds: [100, 500, 1000, 2500, 5000, 10000, 25000, 50000],
+    compute: (s) => s.overview.reduce((sum, r) => sum + r.premium, 0),
+    format: fmtInt,
+  },
+  {
+    id: 'lifetime_cost',
+    label: 'Κόστος (συνολικά)',
+    icon: '💰',
+    thresholds: [1, 5, 10, 25, 50, 100, 250, 500, 1000, 2500],
+    compute: (s) => s.overview.reduce((sum, r) => sum + r.cost, 0),
+    format: fmtMoney,
+  },
+  {
+    id: 'peak_active_users',
+    label: 'Ενεργοί Χρήστες (ρεκόρ μήνα)',
+    icon: '🚀',
+    thresholds: [50, 100, 250, 500, 1000, 2500, 5000, 10000],
+    compute: (s) => Math.max(0, ...s.overview.map((r) => r.activeUsers)),
+    format: fmtInt,
+  },
+  {
+    id: 'lifetime_purchases',
+    label: 'Αγορές (συνολικά)',
+    icon: '🛒',
+    thresholds: [1, 5, 10, 25, 50, 100, 250, 500, 1000],
+    compute: (s) => s.funnel.reduce((sum, r) => sum + r.purchased, 0),
+    format: fmtInt,
+  },
+  {
+    id: 'countries_reached',
+    label: 'Χώρες με χρήστες',
+    icon: '🌍',
+    thresholds: [5, 10, 25, 50, 75, 100, 150, 195],
+    compute: (s) => s.countries.data.filter((c) => c.values.some((v) => v > 0)).length,
+    format: fmtInt,
+  },
+  {
+    id: 'best_day_corrections',
+    label: 'Ρεκόρ ημέρας (διορθώσεις)',
+    icon: '🏆',
+    thresholds: [100, 250, 500, 750, 1000, 1500, 2000, 3000],
+    compute: (s) => Math.max(0, ...s.daily.map((r) => r.corrections)),
+    format: fmtInt,
+  },
+];
+
+function checkMilestones(state) {
+  let stored = null;
+  try {
+    stored = JSON.parse(localStorage.getItem(MILESTONE_KEY) || 'null');
+  } catch (e) {
+    stored = null;
+  }
+  const isFirstRun = stored === null;
+  const prevValues = stored || {};
+  const newValues = {};
+  const achievements = [];
+
+  MILESTONE_TRACKERS.forEach((t) => {
+    const current = t.compute(state);
+    newValues[t.id] = current;
+    if (!isFirstRun) {
+      const prev = prevValues[t.id] || 0;
+      t.thresholds.forEach((th) => {
+        if (prev < th && current >= th) {
+          achievements.push({ icon: t.icon, text: `${t.label}: ξεπεράσατε τα ${t.format(th)}! 🎉` });
+        }
+      });
+    }
+  });
+
+  localStorage.setItem(MILESTONE_KEY, JSON.stringify(newValues));
+  return achievements;
+}
+
 // ---------- fetch & parse ----------
 
 function num(x) {
@@ -674,6 +829,87 @@ function setupFunnelControls() {
 
 // ---------- toast / offline / refresh ----------
 
+// ---------- bottom sheet ----------
+
+function openSheet(title, html) {
+  document.getElementById('sheet-title').textContent = title;
+  document.getElementById('sheet-body').innerHTML = html;
+  const backdrop = document.getElementById('sheet-backdrop');
+  const sheet = document.getElementById('whats-new-sheet');
+  backdrop.classList.remove('hidden');
+  sheet.classList.remove('hidden');
+  requestAnimationFrame(() => {
+    backdrop.classList.add('show');
+    sheet.classList.add('show');
+  });
+}
+function closeSheet() {
+  const backdrop = document.getElementById('sheet-backdrop');
+  const sheet = document.getElementById('whats-new-sheet');
+  backdrop.classList.remove('show');
+  sheet.classList.remove('show');
+  setTimeout(() => {
+    backdrop.classList.add('hidden');
+    sheet.classList.add('hidden');
+  }, 280);
+}
+
+// ---------- notifications ----------
+
+function achievementsHtml(items) {
+  return `<div class="achv-list">${items
+    .map((i) => `<div class="achv-item"><span class="achv-icon">${i.icon}</span><span>${i.text}</span></div>`)
+    .join('')}</div>`;
+}
+
+function updateNotifIcon() {
+  const btn = document.getElementById('notif-btn');
+  if (!('Notification' in window)) {
+    btn.classList.add('hidden');
+    return;
+  }
+  btn.classList.toggle('notif-on', Notification.permission === 'granted');
+}
+
+async function handleNotifClick() {
+  if (!('Notification' in window)) {
+    toast('Οι ειδοποιήσεις δεν υποστηρίζονται σε αυτή τη συσκευή');
+    return;
+  }
+  if (Notification.permission === 'granted') {
+    toast('Οι ειδοποιήσεις είναι ήδη ενεργές');
+    return;
+  }
+  if (Notification.permission === 'denied') {
+    toast('Έχετε αποκλείσει τις ειδοποιήσεις — ενεργοποιήστε τις από τις ρυθμίσεις του browser');
+    return;
+  }
+  const perm = await Notification.requestPermission();
+  updateNotifIcon();
+  toast(perm === 'granted' ? 'Οι ειδοποιήσεις ενεργοποιήθηκαν ✅' : 'Οι ειδοποιήσεις απορρίφθηκαν');
+}
+
+async function sendSystemNotification(items) {
+  if (!('Notification' in window) || Notification.permission !== 'granted') return;
+  const title = items.length === 1 ? 'TypoGuard Stats' : `TypoGuard Stats — ${items.length} νέα`;
+  const body = items.map((i) => `${i.icon} ${i.text}`).join('\n');
+  const opts = { body, icon: 'icons/icon-192.png', badge: 'icons/icon-192.png', tag: 'tg-stats-update', renotify: true };
+  try {
+    const reg = ('serviceWorker' in navigator) ? await navigator.serviceWorker.getRegistration() : null;
+    if (reg) reg.showNotification(title, opts);
+    else new Notification(title, opts);
+  } catch (e) {
+    console.warn('Αποτυχία ειδοποίησης:', e);
+  }
+}
+
+function runNotifications(state) {
+  const items = [...checkVersionUpdate(), ...checkMilestones(state)];
+  if (!items.length) return;
+  openSheet(items.length === 1 ? 'Νέα ενημέρωση' : `${items.length} νέες ενημερώσεις`, achievementsHtml(items));
+  sendSystemNotification(items);
+}
+
 function toast(msg, ms = 2400) {
   const el = document.getElementById('toast');
   el.textContent = msg;
@@ -701,6 +937,7 @@ async function refreshData(manual) {
     renderAll();
     saveCache(state);
     setUpdatedLabel(Date.now(), false);
+    runNotifications(state);
     if (errors.length) {
       toast(`Μερική ενημέρωση — ${errors.length} σφάλμα/τα`);
       console.warn('Sheet load errors:', errors);
@@ -719,6 +956,12 @@ async function refreshData(manual) {
 
 function init() {
   document.getElementById('source-link').href = SHEET_URL;
+  document.getElementById('version-badge').textContent = `v${CURRENT_VERSION}`;
+  document.getElementById('version-badge').addEventListener('click', () => openSheet('Ιστορικό εκδόσεων', changelogHtml()));
+  document.getElementById('sheet-close').addEventListener('click', closeSheet);
+  document.getElementById('sheet-backdrop').addEventListener('click', closeSheet);
+  document.getElementById('notif-btn').addEventListener('click', handleNotifClick);
+  updateNotifIcon();
   setupNav();
   setupUsersControls();
   setupGeoControls();

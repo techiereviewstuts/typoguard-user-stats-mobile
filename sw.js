@@ -1,4 +1,4 @@
-const CACHE_NAME = 'tg-stats-v1';
+const CACHE_NAME = 'tg-stats-v2';
 const ASSETS = [
   './',
   './index.html',

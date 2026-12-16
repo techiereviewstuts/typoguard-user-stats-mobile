@@ -22,11 +22,14 @@
     <div class="topbar-title">
       <img src="icons/icon-192.png" class="brand-icon" alt="">
       <div class="topbar-text">
-        <h1>TypoGuard Stats</h1>
+        <h1>TypoGuard Stats <button id="version-badge" class="version-badge">v0.0.0</button></h1>
         <span id="updated-label" class="updated-label">Φόρτωση…</span>
       </div>
     </div>
     <div class="topbar-actions">
+      <button id="notif-btn" class="icon-btn" title="Ειδοποιήσεις" aria-label="Ειδοποιήσεις">
+        <svg viewBox="0 0 24 24" width="20" height="20"><path fill="currentColor" d="M12 22a2 2 0 0 0 2-2h-4a2 2 0 0 0 2 2m6-6V11c0-3.07-1.64-5.64-4.5-6.32V4a1.5 1.5 0 0 0-3 0v.68C7.63 5.36 6 7.92 6 11v5l-2 2v1h16v-1z"/></svg>
+      </button>
       <button id="refresh-btn" class="icon-btn" title="Ανανέωση" aria-label="Ανανέωση">
         <svg viewBox="0 0 24 24" width="20" height="20"><path fill="currentColor" d="M17.65 6.35A7.95 7.95 0 0 0 12 4a8 8 0 1 0 7.73 10h-2.08A6 6 0 1 1 12 6c1.66 0 3.14.69 4.22 1.78L13 11h7V4z"/></svg>
       </button>
@@ -200,6 +203,18 @@
 </div>
 
 <div id="toast" class="toast hidden"></div>
+
+<div id="sheet-backdrop" class="sheet-backdrop hidden"></div>
+<div id="whats-new-sheet" class="bottom-sheet hidden">
+  <div class="sheet-handle"></div>
+  <div class="sheet-header">
+    <h2 id="sheet-title">Τι νέο υπάρχει</h2>
+    <button id="sheet-close" class="icon-btn" aria-label="Κλείσιμο">
+      <svg viewBox="0 0 24 24" width="20" height="20"><path fill="currentColor" d="M18.3 5.71 12 12l6.3 6.29-1.41 1.42L10.59 13.4 4.3 19.7l-1.41-1.41L9.17 12 2.89 5.71 4.3 4.29l6.29 6.3 6.29-6.3z"/></svg>
+    </button>
+  </div>
+  <div id="sheet-body" class="sheet-body"></div>
+</div>
 
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.9/dist/chart.umd.min.js"></script>
 <script src="js/app.js"></script>
